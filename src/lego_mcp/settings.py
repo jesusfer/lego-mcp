@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     oauth_jwks_url: AnyHttpUrl | None = None
     oauth_authorization_server_url: AnyHttpUrl | None = None
     public_base_url: AnyHttpUrl | None = None
-    resource_base_url: AnyHttpUrl | None = None
+    resource_base_url: str | None = None
 
     @field_validator("api_key")
     @classmethod
@@ -32,9 +32,7 @@ class Settings(BaseSettings):
             raise ValueError("API key must be nonempty and contain no whitespace")
         return value
 
-    @field_validator(
-        "oauth_jwks_url", "oauth_authorization_server_url", "public_base_url", "resource_base_url"
-    )
+    @field_validator("oauth_jwks_url", "oauth_authorization_server_url", "public_base_url")
     @classmethod
     def validate_url(cls, value: AnyHttpUrl | None) -> AnyHttpUrl | None:
         if value is not None and (
@@ -49,6 +47,15 @@ class Settings(BaseSettings):
         if value is not None:
             if value != value.strip():
                 raise ValueError("OAuth issuer must not have surrounding whitespace")
+            cls.validate_url(AnyHttpUrl(value))
+        return value
+
+    @field_validator("resource_base_url")
+    @classmethod
+    def validate_resource_base_url(cls, value: str | None) -> str | None:
+        if value is not None:
+            if value != value.strip():
+                raise ValueError("Resource base URL must not have surrounding whitespace")
             cls.validate_url(AnyHttpUrl(value))
         return value
 
