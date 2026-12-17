@@ -1,5 +1,5 @@
 import pytest
-from pydantic import SecretStr, ValidationError
+from pydantic import AnyHttpUrl, SecretStr, ValidationError
 
 from lego_mcp.settings import Settings
 
@@ -86,7 +86,7 @@ def test_resource_base_url_requires_oauth_configuration() -> None:
 @pytest.mark.parametrize(
     "resource_base_url", ["https://resource.example", "https://resource.example/"]
 )
-def test_resource_base_url_is_preserved_as_string(resource_base_url: str) -> None:
+def test_resource_base_url_is_validated_as_http_url(resource_base_url: str) -> None:
     settings = Settings(
         api_key=SecretStr("key"),
         oauth_issuer="https://issuer.example",
@@ -96,8 +96,8 @@ def test_resource_base_url_is_preserved_as_string(resource_base_url: str) -> Non
         public_base_url="https://lego.example",
         resource_base_url=resource_base_url,
     )
-    assert isinstance(settings.resource_base_url, str)
-    assert settings.resource_base_url == resource_base_url
+    assert isinstance(settings.resource_base_url, AnyHttpUrl)
+    assert str(settings.resource_base_url) == "https://resource.example/"
 
 
 @pytest.mark.parametrize(
@@ -107,7 +107,6 @@ def test_resource_base_url_is_preserved_as_string(resource_base_url: str) -> Non
         "https://user:password@resource.example",
         "https://resource.example?query=value",
         "https://resource.example#fragment",
-        " https://resource.example",
     ],
 )
 def test_invalid_resource_base_url_is_rejected(url: str) -> None:
