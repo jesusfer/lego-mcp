@@ -45,6 +45,50 @@ def test_oauth_issuer_is_preserved_exactly() -> None:
     assert settings.oauth_issuer == "https://issuer.example"
 
 
+def test_oauth_scopes_are_optional_and_normalized() -> None:
+    settings = Settings(
+        api_key=SecretStr("key"),
+        oauth_issuer="https://issuer.example",
+        oauth_audience="lego",
+        oauth_jwks_url="https://issuer.example/keys",
+        oauth_authorization_server_url="https://issuer.example",
+        public_base_url="https://lego.example",
+        oauth_scopes="  lego.read   sets.read ",
+    )
+    assert settings.oauth_scopes == "lego.read sets.read"
+    assert settings.oauth_scope_list == ["lego.read", "sets.read"]
+
+
+@pytest.mark.parametrize("scopes", ["", "   ", "lego.read lego.read", 'bad"scope', "bad\\scope"])
+def test_invalid_oauth_scopes_are_rejected(scopes: str) -> None:
+    with pytest.raises(ValidationError, match="scope"):
+        Settings(
+            api_key=SecretStr("key"),
+            oauth_issuer="https://issuer.example",
+            oauth_audience="lego",
+            oauth_jwks_url="https://issuer.example/keys",
+            oauth_authorization_server_url="https://issuer.example",
+            public_base_url="https://lego.example",
+            oauth_scopes=scopes,
+        )
+
+
+def test_oauth_scopes_require_oauth_configuration() -> None:
+    with pytest.raises(ValidationError, match="OAUTH_SCOPES requires"):
+        Settings(api_key=SecretStr("key"), oauth_scopes="lego.read")
+
+
+def test_oauth_scopes_load_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LEGO_MCP_API_KEY", "environment-test-key")
+    monkeypatch.setenv("LEGO_MCP_OAUTH_ISSUER", "https://issuer.example")
+    monkeypatch.setenv("LEGO_MCP_OAUTH_AUDIENCE", "lego")
+    monkeypatch.setenv("LEGO_MCP_OAUTH_JWKS_URL", "https://issuer.example/keys")
+    monkeypatch.setenv("LEGO_MCP_OAUTH_AUTHORIZATION_SERVER_URL", "https://issuer.example")
+    monkeypatch.setenv("LEGO_MCP_PUBLIC_BASE_URL", "https://lego.example")
+    monkeypatch.setenv("LEGO_MCP_OAUTH_SCOPES", "lego.read sets.read")
+    assert Settings().oauth_scope_list == ["lego.read", "sets.read"]
+
+
 @pytest.mark.parametrize(
     "url",
     [

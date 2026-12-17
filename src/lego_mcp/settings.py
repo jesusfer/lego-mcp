@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     port: int = Field(default=8000, ge=1, le=65535)
     oauth_issuer: str | None = None
     oauth_audience: str | None = Field(default=None, min_length=1)
+    oauth_scopes: str | None = None
     oauth_jwks_url: AnyHttpUrl | None = None
     oauth_authorization_server_url: AnyHttpUrl | None = None
     public_base_url: AnyHttpUrl | None = None
@@ -55,6 +56,29 @@ class Settings(BaseSettings):
             raise ValueError("OAuth audience must be nonempty without surrounding whitespace")
         return value
 
+    @field_validator("oauth_scopes")
+    @classmethod
+    def validate_oauth_scopes(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        scopes = value.split()
+        if not scopes:
+            raise ValueError("OAuth scopes must contain at least one scope")
+        if len(set(scopes)) != len(scopes):
+            raise ValueError("OAuth scopes must not contain duplicates")
+        if any(
+            not all(character.isascii() and 0x21 <= ord(character) <= 0x7E for character in scope)
+            or '"' in scope
+            or "\\" in scope
+            for scope in scopes
+        ):
+            raise ValueError("OAuth scopes must be valid space-separated scope tokens")
+        return " ".join(scopes)
+
+    @property
+    def oauth_scope_list(self) -> list[str] | None:
+        return self.oauth_scopes.split() if self.oauth_scopes is not None else None
+
     @model_validator(mode="after")
     def validate_oauth_configuration(self) -> Self:
         oauth_values = (
@@ -72,4 +96,6 @@ class Settings(BaseSettings):
                 "OAUTH_AUTHORIZATION_SERVER_URL, and PUBLIC_BASE_URL "
                 "(each prefixed with LEGO_MCP_)"
             )
+        if self.oauth_scopes is not None and all(value is None for value in oauth_values):
+            raise ValueError("OAUTH_SCOPES requires the OAuth JWT configuration")
         return self

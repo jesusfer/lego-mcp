@@ -54,12 +54,15 @@ def create_authentication(settings: Settings) -> AuthProvider:
         audience=settings.oauth_audience,
         jwks_uri=str(settings.oauth_jwks_url),
         algorithm="RS256",
+        required_scopes=settings.oauth_scope_list,
     )
     return MultiAuth(
         server=RemoteAuthProvider(
             token_verifier=jwt_verifier,
             authorization_servers=[settings.oauth_authorization_server_url],
             base_url=settings.public_base_url,
+            scopes_supported=settings.oauth_scope_list,
+            required_scopes=[],
             resource_name="LEGO catalog",
         ),
         verifiers=[api_key_verifier],

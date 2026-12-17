@@ -93,11 +93,14 @@ does **not** automatically load `.env` files.
 | `LEGO_MCP_PORT` | `8000` |
 | `LEGO_MCP_OAUTH_ISSUER` | Optional expected JWT issuer, matched exactly |
 | `LEGO_MCP_OAUTH_AUDIENCE` | Expected JWT audience |
+| `LEGO_MCP_OAUTH_SCOPES` | Optional, space-separated list of required and advertised JWT scopes |
 | `LEGO_MCP_OAUTH_JWKS_URL` | Public signing-key endpoint |
 | `LEGO_MCP_OAUTH_AUTHORIZATION_SERVER_URL` | Authorization-server URL advertised for discovery |
 | `LEGO_MCP_PUBLIC_BASE_URL` | Externally reachable base URL, e.g. `https://lego.example.com` |
 
-OAuth is optional, but supplying any of its five settings requires all five.
+OAuth is optional, but supplying any of its five core settings requires all five.
+`LEGO_MCP_OAUTH_SCOPES` is optional and can only be used with the complete OAuth
+configuration.
 API-key authentication remains enabled alongside OAuth. JWTs must use RS256,
 have an expiration, and pass signature, expiry, issuer, and audience checks.
 Startup logs list the enabled authentication methods without logging credentials.
@@ -105,6 +108,13 @@ Public keys are obtained and cached by FastMCP's JWKS verifier, supporting key
 rotation. The issuer string is preserved exactly, including any trailing slash.
 The authorization-server URL is separate because a provider's discovery URL
 can differ from its token issuer.
+
+When `LEGO_MCP_OAUTH_SCOPES` is set, separate scope names with spaces, for
+example `lego.read sets.read`. Every listed scope must be present in an OAuth
+JWT's `scope` or `scp` claim. The same names are published in the protected
+resource metadata's `scopes_supported` field. API-key authentication does not
+require scopes and remains valid. When the setting is omitted, no scope
+validation is performed and no scopes are advertised.
 
 Clients acquire access tokens from an existing provider and send
 `Authorization: Bearer <access-token>`. This server publishes OAuth protected

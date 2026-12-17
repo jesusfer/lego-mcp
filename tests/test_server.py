@@ -112,7 +112,9 @@ def signing_key() -> RSAKeyPair:
 
 
 @pytest.fixture
-async def oauth_url(data_directory: Path, signing_key: RSAKeyPair) -> AsyncIterator[str]:
+async def oauth_url(
+    data_directory: Path, signing_key: RSAKeyPair, request: pytest.FixtureRequest
+) -> AsyncIterator[str]:
     public_key = jwk.RSAKey.import_key(signing_key.public_key)
     public_data = public_key.as_dict(private=False)
     public_data["kid"] = "test-key"
@@ -129,6 +131,7 @@ async def oauth_url(data_directory: Path, signing_key: RSAKeyPair) -> AsyncItera
             oauth_jwks_url=f"{issuer_url}/keys",
             oauth_authorization_server_url=ISSUER,
             public_base_url="https://lego.example",
+            oauth_scopes=getattr(request, "param", None),
         )
         server = create_server(settings)
         async with running_http(server.http_app(path="/mcp", stateless_http=True)) as url:
@@ -193,4 +196,41 @@ async def test_oauth_discovery_is_public_and_advertises_public_url(oauth_url: st
     assert response.status_code == 200
     assert response.json()["resource"] == "https://lego.example/mcp"
     assert response.json()["authorization_servers"] == [f"{ISSUER}/"]
+    assert response.json().get("scopes_supported", []) == []
     assert API_KEY not in json.dumps(response.json())
+
+
+@pytest.mark.parametrize("oauth_url", ["lego.read sets.read"], indirect=True)
+async def test_optional_oauth_scopes_are_advertised_and_enforced(
+    oauth_url: str, signing_key: RSAKeyPair
+) -> None:
+    async with httpx.AsyncClient() as client:
+        metadata = await client.get(f"{oauth_url}/.well-known/oauth-protected-resource/mcp")
+    assert metadata.status_code == 200
+    assert metadata.json()["scopes_supported"] == ["lego.read", "sets.read"]
+
+    insufficient_token = signing_key.create_token(
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        scopes=["lego.read"],
+        kid="test-key",
+    )
+    async with httpx.AsyncClient() as client:
+        denied = await client.post(
+            f"{oauth_url}/mcp",
+            json={},
+            headers={"Authorization": f"Bearer {insufficient_token}"},
+        )
+    assert denied.status_code == 401
+
+    valid_token = signing_key.create_token(
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        scopes=["lego.read", "sets.read"],
+        kid="test-key",
+    )
+    for credential in (API_KEY, valid_token):
+        async with Client(StreamableHttpTransport(f"{oauth_url}/mcp", auth=credential)) as client:
+            result = await client.call_tool("search_sets", {"query": {"year": 2025}})
+        assert result.structured_content is not None
+        assert result.structured_content["total"] == 3

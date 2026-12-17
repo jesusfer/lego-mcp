@@ -51,6 +51,7 @@ the framework's Python HTTP runtime and no separate Nginx/Apache server.
   `LEGO_MCP_OAUTH_AUDIENCE`, `LEGO_MCP_OAUTH_JWKS_URL`,
   `LEGO_MCP_OAUTH_AUTHORIZATION_SERVER_URL`, and `LEGO_MCP_PUBLIC_BASE_URL`.
   Require the complete configuration if any OAuth setting is supplied.
+- Optionally read whitespace-separated `LEGO_MCP_OAUTH_SCOPES`; require every listed scope in validated OAuth JWTs and publish them as protected-resource `scopes_supported`. API-key verification remains independent of OAuth scopes.
 - Use FastMCP `JWTVerifier`, `MultiAuth`, and `RemoteAuthProvider` for JWT
   validation, combined authentication, and OAuth resource discovery.
 - Validate signature, allowed algorithm, required expiry, issuer, and audience.
