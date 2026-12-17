@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!.python-version
+!src/
+!src/lego_mcp/
+!src/lego_mcp/*.py
+!data/
+!data/sets.csv
+!data/themes.csv
+!data/minifigs.csv

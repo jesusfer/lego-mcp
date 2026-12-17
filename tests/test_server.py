@@ -1,0 +1,196 @@
+import json
+import logging
+import time
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import httpx
+import pytest
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.server.auth.providers.jwt import RSAKeyPair
+from joserfc import jwk, jwt
+from pydantic import SecretStr
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from lego_mcp.server import create_server
+from lego_mcp.settings import Settings
+from tests.conftest import running_http
+
+API_KEY = "test-api-key-not-a-real-secret"
+ISSUER = "https://identity.example"
+AUDIENCE = "lego-test"
+
+
+@pytest.mark.parametrize(
+    ("oauth_enabled", "expected_methods"),
+    [(False, "API key"), (True, "API key, OAuth JWT")],
+)
+async def test_startup_logs_enabled_authentication_methods(
+    data_directory: Path,
+    caplog: pytest.LogCaptureFixture,
+    oauth_enabled: bool,
+    expected_methods: str,
+) -> None:
+    settings = Settings(
+        api_key=SecretStr(API_KEY),
+        data_dir=data_directory,
+        oauth_issuer=ISSUER if oauth_enabled else None,
+        oauth_audience=AUDIENCE if oauth_enabled else None,
+        oauth_jwks_url="https://identity.example/keys" if oauth_enabled else None,
+        oauth_authorization_server_url=ISSUER if oauth_enabled else None,
+        public_base_url="https://lego.example" if oauth_enabled else None,
+    )
+    caplog.set_level(logging.INFO, logger="lego_mcp.server")
+    server = create_server(settings)
+    async with running_http(server.http_app(path="/mcp", stateless_http=True)):
+        messages = [
+            record.getMessage() for record in caplog.records if record.name == "lego_mcp.server"
+        ]
+        assert f"Enabled authentication methods: {expected_methods}" in messages
+        assert all(API_KEY not in message for message in messages)
+
+
+@pytest.fixture
+async def api_url(data_directory: Path) -> AsyncIterator[str]:
+    server = create_server(Settings(api_key=SecretStr(API_KEY), data_dir=data_directory))
+    async with running_http(server.http_app(path="/mcp", stateless_http=True)) as url:
+        yield url
+
+
+async def test_real_http_mcp_initialization_discovery_and_tools(api_url: str) -> None:
+    transport = StreamableHttpTransport(f"{api_url}/mcp", auth=API_KEY)
+    async with Client(transport) as client:
+        assert await client.ping()
+        tools = await client.list_tools()
+        assert {tool.name for tool in tools} == {
+            "search_sets",
+            "search_themes",
+            "search_minifigures",
+        }
+        assert all(tool.outputSchema is not None for tool in tools)
+        assert all(tool.annotations and tool.annotations.readOnlyHint for tool in tools)
+        sets = await client.call_tool("search_sets", {"query": {"theme_name": "Space", "limit": 1}})
+        assert sets.structured_content is not None
+        assert sets.structured_content["total"] == 4
+        assert sets.structured_content["next_offset"] == 1
+        assert [theme["id"] for theme in sets.structured_content["matched_themes"]] == [2, 3, 4]
+        themes = await client.call_tool("search_themes", {"query": {"parent_id": 1}})
+        assert themes.structured_content is not None
+        assert themes.structured_content["items"][0]["id"] == 2
+        figures = await client.call_tool("search_minifigures", {"query": {"name": "captain"}})
+        assert figures.structured_content is not None
+        assert figures.structured_content["total"] == 2
+        invalid = await client.call_tool(
+            "search_sets",
+            {"query": {"minimum_year": 2026, "maximum_year": 2025}},
+            raise_on_error=False,
+        )
+        assert invalid.is_error
+        invalid_type = await client.call_tool(
+            "search_sets", {"query": {"year": "2025"}}, raise_on_error=False
+        )
+        assert invalid_type.is_error
+
+
+@pytest.mark.parametrize("token", [None, "wrong-key"])
+async def test_missing_and_invalid_credentials_return_401(api_url: str, token: str | None) -> None:
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    async with httpx.AsyncClient() as client:
+        response = await client.post(f"{api_url}/mcp", headers=headers, json={})
+    assert response.status_code == 401
+    assert "www-authenticate" in response.headers
+    assert API_KEY not in response.text
+
+
+@pytest.fixture
+def signing_key() -> RSAKeyPair:
+    return RSAKeyPair.generate()
+
+
+@pytest.fixture
+async def oauth_url(data_directory: Path, signing_key: RSAKeyPair) -> AsyncIterator[str]:
+    public_key = jwk.RSAKey.import_key(signing_key.public_key)
+    public_data = public_key.as_dict(private=False)
+    public_data["kid"] = "test-key"
+
+    async def keys(request: Request) -> JSONResponse:
+        return JSONResponse({"keys": [public_data]})
+
+    async with running_http(Starlette(routes=[Route("/keys", keys)])) as issuer_url:
+        settings = Settings(
+            api_key=SecretStr(API_KEY),
+            data_dir=data_directory,
+            oauth_issuer=ISSUER,
+            oauth_audience=AUDIENCE,
+            oauth_jwks_url=f"{issuer_url}/keys",
+            oauth_authorization_server_url=ISSUER,
+            public_base_url="https://lego.example",
+        )
+        server = create_server(settings)
+        async with running_http(server.http_app(path="/mcp", stateless_http=True)) as url:
+            yield url
+
+
+async def test_api_key_and_jwt_both_work_with_identical_access(
+    oauth_url: str, signing_key: RSAKeyPair
+) -> None:
+    token = signing_key.create_token(issuer=ISSUER, audience=AUDIENCE, kid="test-key")
+    results: list[object] = []
+    for credential in (API_KEY, token):
+        async with Client(StreamableHttpTransport(f"{oauth_url}/mcp", auth=credential)) as client:
+            result = await client.call_tool("search_sets", {"query": {"year": 2025}})
+            results.append(result.structured_content)
+    assert results[0] == results[1]
+    assert results[0] is not None
+
+
+@pytest.mark.parametrize(
+    "failure", ["expired", "issuer", "audience", "signature", "missing-expiry", "algorithm"]
+)
+async def test_invalid_jwts_return_401(
+    oauth_url: str, signing_key: RSAKeyPair, failure: str
+) -> None:
+    if failure == "algorithm":
+        token = jwt.encode(
+            {"alg": "HS256", "kid": "test-key"},
+            {"iss": ISSUER, "aud": AUDIENCE, "exp": int(time.time()) + 3600},
+            jwk.OctKey.generate_key(256),
+            algorithms=["HS256"],
+        )
+    elif failure == "missing-expiry":
+        token = jwt.encode(
+            {"alg": "RS256", "kid": "test-key"},
+            {"iss": ISSUER, "aud": AUDIENCE},
+            jwk.RSAKey.import_key(signing_key.private_key.get_secret_value()),
+            algorithms=["RS256"],
+        )
+    else:
+        key = RSAKeyPair.generate() if failure == "signature" else signing_key
+        token = key.create_token(
+            issuer="https://wrong.example" if failure == "issuer" else ISSUER,
+            audience="wrong-audience" if failure == "audience" else AUDIENCE,
+            expires_in_seconds=-60 if failure == "expired" else 3600,
+            kid="test-key",
+        )
+    async with httpx.AsyncClient() as client:
+        response = await client.post(
+            f"{oauth_url}/mcp", json={}, headers={"Authorization": f"Bearer {token}"}
+        )
+    assert response.status_code == 401
+    assert token not in response.text
+
+
+async def test_oauth_discovery_is_public_and_advertises_public_url(oauth_url: str) -> None:
+    async with httpx.AsyncClient() as client:
+        unauthorized = await client.post(f"{oauth_url}/mcp", json={})
+        response = await client.get(f"{oauth_url}/.well-known/oauth-protected-resource/mcp")
+    assert unauthorized.status_code == 401
+    assert "resource_metadata=" in unauthorized.headers["www-authenticate"]
+    assert response.status_code == 200
+    assert response.json()["resource"] == "https://lego.example/mcp"
+    assert response.json()["authorization_servers"] == [f"{ISSUER}/"]
+    assert API_KEY not in json.dumps(response.json())
