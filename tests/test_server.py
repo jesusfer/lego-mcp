@@ -16,6 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from lego_mcp.auth import ExpiringJWTVerifier
 from lego_mcp.server import create_server
 from lego_mcp.settings import Settings
 from tests.conftest import running_http
@@ -198,6 +199,44 @@ async def test_oauth_discovery_is_public_and_advertises_public_url(oauth_url: st
     assert response.json()["authorization_servers"] == [f"{ISSUER}/"]
     assert response.json().get("scopes_supported", []) == []
     assert API_KEY not in json.dumps(response.json())
+
+
+async def test_resource_base_url_environment_controls_oauth_metadata(
+    data_directory: Path, monkeypatch: pytest.MonkeyPatch, signing_key: RSAKeyPair
+) -> None:
+    async def verification_key(verifier: ExpiringJWTVerifier, token: str) -> str:
+        return signing_key.public_key
+
+    monkeypatch.setattr(ExpiringJWTVerifier, "_get_verification_key", verification_key)
+    monkeypatch.setenv("LEGO_MCP_API_KEY", API_KEY)
+    monkeypatch.setenv("LEGO_MCP_OAUTH_ISSUER", ISSUER)
+    monkeypatch.setenv("LEGO_MCP_OAUTH_AUDIENCE", AUDIENCE)
+    monkeypatch.setenv("LEGO_MCP_OAUTH_JWKS_URL", "https://identity.example/keys")
+    monkeypatch.setenv("LEGO_MCP_OAUTH_AUTHORIZATION_SERVER_URL", ISSUER)
+    monkeypatch.setenv("LEGO_MCP_PUBLIC_BASE_URL", "https://lego.example")
+    monkeypatch.setenv("LEGO_MCP_RESOURCE_BASE_URL", "https://resource.example/lego")
+    server = create_server(Settings(data_dir=data_directory))
+    async with running_http(server.http_app(path="/mcp", stateless_http=True)) as url:
+        async with httpx.AsyncClient() as client:
+            unauthorized = await client.post(f"{url}/mcp", json={})
+            metadata = await client.get(f"{url}/.well-known/oauth-protected-resource/lego/mcp")
+        assert unauthorized.status_code == 401
+        assert (
+            'resource_metadata="https://resource.example/.well-known/'
+            'oauth-protected-resource/lego/mcp"' in unauthorized.headers["www-authenticate"]
+        )
+        assert metadata.status_code == 200
+        assert metadata.json()["resource"] == "https://resource.example/lego/mcp"
+        assert metadata.json()["authorization_servers"] == [f"{ISSUER}/"]
+        async with Client(StreamableHttpTransport(f"{url}/mcp", auth=API_KEY)) as client:
+            result = await client.call_tool("search_sets", {"query": {"year": 2025}})
+        assert result.structured_content is not None
+        assert result.structured_content["total"] == 3
+        token = signing_key.create_token(issuer=ISSUER, audience=AUDIENCE)
+        async with Client(StreamableHttpTransport(f"{url}/mcp", auth=token)) as client:
+            result = await client.call_tool("search_sets", {"query": {"year": 2025}})
+        assert result.structured_content is not None
+        assert result.structured_content["total"] == 3
 
 
 @pytest.mark.parametrize("oauth_url", ["lego.read sets.read"], indirect=True)

@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     oauth_jwks_url: AnyHttpUrl | None = None
     oauth_authorization_server_url: AnyHttpUrl | None = None
     public_base_url: AnyHttpUrl | None = None
+    resource_base_url: AnyHttpUrl | None = None
 
     @field_validator("api_key")
     @classmethod
@@ -31,7 +32,9 @@ class Settings(BaseSettings):
             raise ValueError("API key must be nonempty and contain no whitespace")
         return value
 
-    @field_validator("oauth_jwks_url", "oauth_authorization_server_url", "public_base_url")
+    @field_validator(
+        "oauth_jwks_url", "oauth_authorization_server_url", "public_base_url", "resource_base_url"
+    )
     @classmethod
     def validate_url(cls, value: AnyHttpUrl | None) -> AnyHttpUrl | None:
         if value is not None and (
@@ -98,4 +101,6 @@ class Settings(BaseSettings):
             )
         if self.oauth_scopes is not None and all(value is None for value in oauth_values):
             raise ValueError("OAUTH_SCOPES requires the OAuth JWT configuration")
+        if self.resource_base_url is not None and all(value is None for value in oauth_values):
+            raise ValueError("RESOURCE_BASE_URL requires the OAuth JWT configuration")
         return self

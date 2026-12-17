@@ -61,6 +61,7 @@ def create_authentication(settings: Settings) -> AuthProvider:
             token_verifier=jwt_verifier,
             authorization_servers=[settings.oauth_authorization_server_url],
             base_url=settings.public_base_url,
+            resource_base_url=settings.resource_base_url,
             scopes_supported=settings.oauth_scope_list,
             required_scopes=[],
             resource_name="LEGO catalog",

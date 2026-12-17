@@ -78,6 +78,25 @@ def test_oauth_scopes_require_oauth_configuration() -> None:
         Settings(api_key=SecretStr("key"), oauth_scopes="lego.read")
 
 
+def test_resource_base_url_requires_oauth_configuration() -> None:
+    with pytest.raises(ValidationError, match="RESOURCE_BASE_URL requires"):
+        Settings(api_key=SecretStr("key"), resource_base_url="https://resource.example")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "invalid URL",
+        "https://user:password@resource.example",
+        "https://resource.example?query=value",
+        "https://resource.example#fragment",
+    ],
+)
+def test_invalid_resource_base_url_is_rejected(url: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(api_key=SecretStr("key"), resource_base_url=url)
+
+
 def test_oauth_scopes_load_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LEGO_MCP_API_KEY", "environment-test-key")
     monkeypatch.setenv("LEGO_MCP_OAUTH_ISSUER", "https://issuer.example")

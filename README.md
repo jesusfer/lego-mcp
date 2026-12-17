@@ -97,10 +97,11 @@ does **not** automatically load `.env` files.
 | `LEGO_MCP_OAUTH_JWKS_URL` | Public signing-key endpoint |
 | `LEGO_MCP_OAUTH_AUTHORIZATION_SERVER_URL` | Authorization-server URL advertised for discovery |
 | `LEGO_MCP_PUBLIC_BASE_URL` | Externally reachable base URL, e.g. `https://lego.example.com` |
+| `LEGO_MCP_RESOURCE_BASE_URL` | Optional public base URL for the protected resource; defaults to `LEGO_MCP_PUBLIC_BASE_URL` |
 
 OAuth is optional, but supplying any of its five core settings requires all five.
 `LEGO_MCP_OAUTH_SCOPES` is optional and can only be used with the complete OAuth
-configuration.
+configuration, as can `LEGO_MCP_RESOURCE_BASE_URL`.
 API-key authentication remains enabled alongside OAuth. JWTs must use RS256,
 have an expiration, and pass signature, expiry, issuer, and audience checks.
 Startup logs list the enabled authentication methods without logging credentials.
@@ -108,6 +109,13 @@ Public keys are obtained and cached by FastMCP's JWKS verifier, supporting key
 rotation. The issuer string is preserved exactly, including any trailing slash.
 The authorization-server URL is separate because a provider's discovery URL
 can differ from its token issuer.
+
+When set, `LEGO_MCP_RESOURCE_BASE_URL` determines the resource URL in OAuth
+metadata and the metadata URL in the authentication challenge. The server
+appends `/mcp`, so configure the base URL without that suffix. The resource
+URL and its discovery endpoint must be reachable through the reverse proxy.
+This setting does not change JWT audience validation; configure
+`LEGO_MCP_OAUTH_AUDIENCE` separately.
 
 When `LEGO_MCP_OAUTH_SCOPES` is set, separate scope names with spaces, for
 example `lego.read sets.read`. Every listed scope must be present in an OAuth
