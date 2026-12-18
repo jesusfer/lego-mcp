@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import time
@@ -8,7 +9,7 @@ import httpx
 import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
-from fastmcp.server.auth.providers.jwt import RSAKeyPair
+from fastmcp.server.auth.providers.jwt import JWTVerifier, RSAKeyPair
 from joserfc import jwk, jwt
 from pydantic import SecretStr
 from starlette.applications import Starlette
@@ -16,7 +17,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from lego_mcp.auth import ExpiringJWTVerifier
+from lego_mcp.auth import APIKeyVerifier, ExpiringJWTVerifier
 from lego_mcp.server import create_server
 from lego_mcp.settings import Settings
 from tests.conftest import running_http
@@ -153,11 +154,24 @@ async def test_api_key_and_jwt_both_work_with_identical_access(
 
 
 @pytest.mark.parametrize(
-    "failure", ["expired", "issuer", "audience", "signature", "missing-expiry", "algorithm"]
+    ("failure", "reason"),
+    [
+        ("expired", "token expired"),
+        ("issuer", "issuer mismatch"),
+        ("audience", "audience mismatch"),
+        ("signature", "signature/format invalid"),
+        ("missing-expiry", "expiration claim is required"),
+        ("algorithm", "signature/format invalid"),
+    ],
 )
 async def test_invalid_jwts_return_401(
-    oauth_url: str, signing_key: RSAKeyPair, failure: str
+    oauth_url: str,
+    signing_key: RSAKeyPair,
+    failure: str,
+    reason: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    caplog.set_level(logging.INFO)
     if failure == "algorithm":
         token = jwt.encode(
             {"alg": "HS256", "kid": "test-key"},
@@ -186,6 +200,124 @@ async def test_invalid_jwts_return_401(
         )
     assert response.status_code == 401
     assert token not in response.text
+    assert reason in caplog.text
+    assert token not in caplog.text
+
+
+async def test_unknown_jwt_failure_logs_token_but_not_api_key(
+    oauth_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    signing_key: RSAKeyPair,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def unknown_failure(verifier: JWTVerifier, token: str) -> None:
+        return None
+
+    monkeypatch.setattr(JWTVerifier, "verify_token", unknown_failure)
+    caplog.set_level(logging.INFO)
+    token = signing_key.create_token(issuer=ISSUER, audience=AUDIENCE, kid="test-key")
+    async with httpx.AsyncClient() as client:
+        response = await client.post(
+            f"{oauth_url}/mcp", json={}, headers={"Authorization": f"Bearer {token}"}
+        )
+        key_response = await client.post(
+            f"{oauth_url}/mcp", json={}, headers={"Authorization": f"Bearer {API_KEY}"}
+        )
+    assert response.status_code == 401
+    assert key_response.status_code != 401
+    assert "reason unavailable" in caplog.text
+    assert token in caplog.text
+    assert API_KEY not in caplog.text
+
+
+async def test_jwt_shaped_api_key_is_not_logged_on_unknown_failure(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def unknown_failure(verifier: JWTVerifier, token: str) -> None:
+        return None
+
+    monkeypatch.setattr(JWTVerifier, "verify_token", unknown_failure)
+    api_key = "api.key.secret"
+    verifier = ExpiringJWTVerifier(
+        api_key_verifier=APIKeyVerifier(SecretStr(api_key)),
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        jwks_uri="https://identity.example/keys",
+        required_scopes=None,
+    )
+    caplog.set_level(logging.INFO)
+    assert await verifier.verify_token(api_key) is None
+    assert api_key not in caplog.text
+
+
+async def test_jwks_key_lookup_failure_is_logged(
+    oauth_url: str, signing_key: RSAKeyPair, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    token = signing_key.create_token(issuer=ISSUER, audience=AUDIENCE, kid="missing-key")
+    async with httpx.AsyncClient() as client:
+        response = await client.post(
+            f"{oauth_url}/mcp", json={}, headers={"Authorization": f"Bearer {token}"}
+        )
+    assert response.status_code == 401
+    assert "missing-key" in caplog.text
+    assert "not found in JWKS" in caplog.text
+    assert token not in caplog.text
+
+
+async def test_concurrent_jwt_failures_track_reasons_separately(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    known_reason_logged = asyncio.Event()
+    unknown_failure_finished = asyncio.Event()
+
+    async def failures(verifier: JWTVerifier, token: str) -> None:
+        if token == "known.jwt.token":
+            verifier.logger.warning("Bearer token rejected: known reason")
+            known_reason_logged.set()
+            await unknown_failure_finished.wait()
+        else:
+            await known_reason_logged.wait()
+            unknown_failure_finished.set()
+        return None
+
+    monkeypatch.setattr(JWTVerifier, "verify_token", failures)
+    verifier = ExpiringJWTVerifier(
+        api_key_verifier=APIKeyVerifier(SecretStr(API_KEY)),
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        jwks_uri="https://identity.example/keys",
+        required_scopes=None,
+    )
+    caplog.set_level(logging.INFO)
+    await asyncio.gather(
+        verifier.verify_token("known.jwt.token"), verifier.verify_token("unknown.jwt.token")
+    )
+    assert "Bearer token rejected: known reason" in caplog.text
+    assert caplog.text.count("JWT rejected: reason unavailable") == 1
+    assert "unknown.jwt.token" in caplog.text
+    assert "'known.jwt.token'" not in caplog.text
+
+
+async def test_unexpected_jwt_failure_is_logged_without_exception_contents(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def unexpected_failure(verifier: JWTVerifier, token: str) -> None:
+        raise RuntimeError(token)
+
+    monkeypatch.setattr(JWTVerifier, "verify_token", unexpected_failure)
+    verifier = ExpiringJWTVerifier(
+        api_key_verifier=APIKeyVerifier(SecretStr(API_KEY)),
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        jwks_uri="https://identity.example/keys",
+        required_scopes=None,
+    )
+    token = "unexpected.jwt.token"
+    with pytest.raises(RuntimeError):
+        await verifier.verify_token(token)
+    assert "JWT verification failed unexpectedly: RuntimeError" in caplog.text
+    assert token not in caplog.text
 
 
 async def test_oauth_discovery_is_public_and_advertises_public_url(oauth_url: str) -> None:
@@ -241,8 +373,9 @@ async def test_resource_base_url_environment_controls_oauth_metadata(
 
 @pytest.mark.parametrize("oauth_url", ["lego.read sets.read"], indirect=True)
 async def test_optional_oauth_scopes_are_advertised_and_enforced(
-    oauth_url: str, signing_key: RSAKeyPair
+    oauth_url: str, signing_key: RSAKeyPair, caplog: pytest.LogCaptureFixture
 ) -> None:
+    caplog.set_level(logging.INFO)
     async with httpx.AsyncClient() as client:
         metadata = await client.get(f"{oauth_url}/.well-known/oauth-protected-resource/mcp")
     assert metadata.status_code == 200
@@ -261,6 +394,8 @@ async def test_optional_oauth_scopes_are_advertised_and_enforced(
             headers={"Authorization": f"Bearer {insufficient_token}"},
         )
     assert denied.status_code == 401
+    assert "missing required scopes" in caplog.text
+    assert insufficient_token not in caplog.text
 
     valid_token = signing_key.create_token(
         issuer=ISSUER,

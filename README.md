@@ -105,6 +105,9 @@ configuration, as can `LEGO_MCP_RESOURCE_BASE_URL`.
 API-key authentication remains enabled alongside OAuth. JWTs must use RS256,
 have an expiration, and pass signature, expiry, issuer, and audience checks.
 Startup logs list the enabled authentication methods without logging credentials.
+JWT validation failures are logged to the console. If the verifier does not
+provide a reason, the encoded JWT is logged instead; it is a bearer credential,
+so keep console logs private and remove them after debugging.
 Public keys are obtained and cached by FastMCP's JWKS verifier, supporting key
 rotation. The issuer string is preserved exactly, including any trailing slash.
 The authorization-server URL is separate because a provider's discovery URL
